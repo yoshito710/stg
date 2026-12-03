@@ -972,5 +972,475 @@ function loop(now){
 requestAnimationFrame(loop);
 
 </script>
+<script>
+// NEON OVERDRIVE 3.0
+// 爽快感・操作性改善パッチ
+
+let breakEffects = [];
+let slowMotion = 0;
+let lastShot = 0;
+
+// 敵の出現設定
+spawn = function(type = 0) {
+
+  if(type === 0 && enemies.length >= 15) return;
+
+  const size = type === 0 ? 70 :
+    type === 1 ? Math.min(150,W*.42) :
+    Math.min(250,W*.75);
+
+  const hp = type === 0 ? 1 :
+    type === 1 ? 35 : 100;
+
+  enemies.push({
+    x: size/2 + Math.random()*(W-size),
+    y: -size/2,
+    size: size,
+    hp: hp,
+    maxHp: hp,
+    type: type,
+    speed: type === 0 ? 1.2+Math.random() : 1,
+    phase: Math.random()*6.28
+  });
+};
+
+// 自動連射を調整
+shoot = function(){
+
+  if(frame-lastShot < 12 && frame >= lastShot) return;
+  lastShot = frame;
+
+  const count = level >= 4 ? 3 : 1;
+
+  for(let i=0;i<count;i++){
+
+    const angle = (i-(count-1)/2)*.13;
+
+    bullets.push({
+      x: player.x,
+      y: player.y-25,
+      vx: Math.sin(angle)*12,
+      vy: -Math.cos(angle)*12,
+      damage: 1,
+      color: "#55ffff",
+      pierce: false
+    });
+  }
+};
+
+// 爆発の大きさを調整
+explode = function(x,y,color,count=20){
+
+  rings.push({
+    x,y,r:8,life:16,color
+  });
+
+  for(let i=0;i<Math.min(count,80);i++){
+
+    if(particles.length>=400) break;
+
+    const a=Math.random()*Math.PI*2;
+    const s=2+Math.random()*5;
+
+    particles.push({
+      x,y,
+      vx:Math.cos(a)*s,
+      vy:Math.sin(a)*s,
+      life:15+Math.random()*18,
+      size:2+Math.random()*4,
+      color
+    });
+  }
+};
+
+// 撃破処理
+destroy = function(index){
+
+  const e=enemies[index];
+  if(!e)return;
+
+  enemies.splice(index,1);
+
+  kills++;
+  combo++;
+
+  level=Math.min(5,1+Math.floor(kills/30));
+
+  const points=(e.type===0?100:
+    e.type===1?3000:10000)
+    *Math.min(5,1+Math.floor(combo/10));
+
+  score+=points;
+
+  breakEffects.push({
+    x:e.x,
+    y:e.y,
+    size:e.size,
+    type:e.type,
+    life:e.type===0?18:40,
+    maxLife:e.type===0?18:40
+  });
+
+  explode(
+    e.x,e.y,
+    e.type===0?"#ffbb44":"#ff44cc",
+    e.type===0?18:80
+  );
+
+  text("+"+points,e.x,e.y,"#ffdd55");
+
+  sound(
+    300+(combo%15)*35,
+    .12,
+    "triangle",
+    .06
+  );
+
+  if(kills%30===0){
+
+    text("POWER UP!",W/2,H*.45,"cyan");
+
+    sound(1000,.25,"triangle",.07);
+  }
+
+  if(combo%100===0){
+
+    fever=300;
+
+    text(combo+" COMBO!",W/2,H*.4,"gold");
+  }
+
+  if(e.type>0){
+
+    shake=10;
+    slowMotion=45;
+    bomb=100;
+
+    sound(65,.6,"triangle",.12);
+
+    text("BOSS BREAK!",W/2,H*.4,"gold");
+  }
+
+  hud();
+};
+
+// ゲーム進行
+update = function(){
+
+  frame++;
+
+  if(fever>0)fever--;
+  if(invincible>0)invincible--;
+
+  bomb=Math.min(100,bomb+.12);
+
+  // 敵が画面内に適度に存在するよう調整
+  if(frame%38===0){
+
+    spawn();
+
+    if(level>=3 && enemies.length<8)spawn();
+  }
+
+  // 中ボス：20秒ごと
+  // 大ボス：60秒ごと
+  if(frame%3600===0){
+
+    spawn(2);
+    text("BIG BOSS",W/2,H*.3,"#ff55ff");
+
+  }else if(frame%1200===0){
+
+    spawn(1);
+    text("MINI BOSS",W/2,H*.3,"orange");
+  }
+
+  if(frame%6===0)shoot();
+
+  const speed=slowMotion>0?.35:1;
+
+  if(slowMotion>0)slowMotion--;
+
+  // 弾の移動
+  for(let i=bullets.length-1;i>=0;i--){
+
+    const b=bullets[i];
+
+    b.x+=b.vx*speed;
+    b.y+=b.vy*speed;
+
+    if(b.y<-50||b.y>H+50||
+       b.x<-50||b.x>W+50){
+
+      bullets.splice(i,1);
+      continue;
+    }
+
+    for(let j=enemies.length-1;j>=0;j--){
+
+      const e=enemies[j];
+
+      // 敵が十分に画面内に入ってから攻撃可能
+      if(e.y<e.size/2+15)continue;
+
+      if(Math.hypot(
+        b.x-e.x,b.y-e.y
+      )<e.size*.45){
+
+        e.hp-=b.damage;
+
+        bullets.splice(i,1);
+
+        if(e.hp<=0){
+
+          destroy(j);
+
+        }else{
+
+          explode(b.x,b.y,"#ffffff",4);
+
+          sound(150,.04,"triangle",.025);
+        }
+
+        break;
+      }
+    }
+  }
+
+  // 敵の移動
+  for(let i=enemies.length-1;i>=0;i--){
+
+    const e=enemies[i];
+
+    if(e.type===0||e.y<H*.28){
+
+      e.y+=e.speed*speed;
+    }
+
+    e.x+=Math.sin(
+      frame*.018+e.phase
+    )*.65*speed;
+
+    e.x=Math.max(
+      e.size/2,
+      Math.min(W-e.size/2,e.x)
+    );
+
+    if(Math.hypot(
+      e.x-player.x,e.y-player.y
+    )<e.size/2+12){
+
+      hit();
+
+      if(e.type===0){
+
+        destroy(i);
+        continue;
+      }
+    }
+
+    if(e.y>H+100){
+
+      enemies.splice(i,1);
+    }
+  }
+
+  // 爆発の更新
+  for(let i=particles.length-1;i>=0;i--){
+
+    const p=particles[i];
+
+    p.x+=p.vx*speed;
+    p.y+=p.vy*speed;
+
+    p.vx*=.94;
+    p.vy*=.94;
+    p.life--;
+
+    if(p.life<=0)particles.splice(i,1);
+  }
+
+  for(let i=rings.length-1;i>=0;i--){
+
+    rings[i].r+=3;
+    rings[i].life--;
+
+    if(rings[i].life<=0)rings.splice(i,1);
+  }
+
+  for(let i=texts.length-1;i>=0;i--){
+
+    texts[i].y-=.7;
+    texts[i].life--;
+
+    if(texts[i].life<=0)texts.splice(i,1);
+  }
+
+  for(let i=breakEffects.length-1;i>=0;i--){
+
+    breakEffects[i].life--;
+
+    if(breakEffects[i].life<=0){
+
+      breakEffects.splice(i,1);
+    }
+  }
+
+  shake*=.85;
+
+  if(frame%6===0)hud();
+};
+
+// 敵の画像を四角形で大きく表示
+drawEnemy = function(e){
+
+  const img=images[e.type];
+
+  ctx.save();
+
+  ctx.shadowColor=e.type===0?
+    "#44aaff":"#ff44aa";
+
+  ctx.shadowBlur=e.type===0?5:18;
+
+  ctx.fillStyle="#ffffff";
+
+  ctx.fillRect(
+    e.x-e.size/2,
+    e.y-e.size/2,
+    e.size,e.size
+  );
+
+  ctx.shadowBlur=0;
+
+  if(img.complete&&img.naturalWidth){
+
+    const ratio=Math.min(
+      e.size/img.width,
+      e.size/img.height
+    );
+
+    const w=img.width*ratio;
+    const h=img.height*ratio;
+
+    ctx.drawImage(
+      img,
+      e.x-w/2,
+      e.y-h/2,
+      w,h
+    );
+
+  }else{
+
+    ctx.font=e.size*.6+"px sans-serif";
+    ctx.textAlign="center";
+    ctx.textBaseline="middle";
+    ctx.fillText("👾",e.x,e.y);
+  }
+
+  ctx.strokeStyle=e.type===0?
+    "#55ffff":"#ff4488";
+
+  ctx.lineWidth=e.type===0?2:4;
+
+  ctx.strokeRect(
+    e.x-e.size/2,
+    e.y-e.size/2,
+    e.size,e.size
+  );
+
+  if(e.type>0){
+
+    ctx.fillStyle="#333";
+
+    ctx.fillRect(
+      e.x-e.size/2,
+      e.y-e.size/2-15,
+      e.size,8
+    );
+
+    ctx.fillStyle="#ff3366";
+
+    ctx.fillRect(
+      e.x-e.size/2,
+      e.y-e.size/2-15,
+      e.size*Math.max(0,e.hp/e.maxHp),8
+    );
+  }
+
+  ctx.restore();
+};
+
+// 撃破時に画像が拡大して消える演出
+const originalDraw=draw;
+
+draw=function(){
+
+  originalDraw();
+
+  ctx.save();
+
+  for(const e of breakEffects){
+
+    const progress=1-e.life/e.maxLife;
+    const size=e.size*(1+progress*.45);
+
+    ctx.globalAlpha=1-progress;
+
+    const img=images[e.type];
+
+    if(img.complete&&img.naturalWidth){
+
+      const ratio=Math.min(
+        size/img.width,
+        size/img.height
+      );
+
+      const w=img.width*ratio;
+      const h=img.height*ratio;
+
+      ctx.drawImage(
+        img,
+        e.x-w/2,
+        e.y-h/2,
+        w,h
+      );
+    }
+
+    ctx.strokeStyle="#ffdd55";
+    ctx.lineWidth=3;
+
+    ctx.beginPath();
+
+    ctx.arc(
+      e.x,e.y,
+      size*.6+progress*20,
+      0,Math.PI*2
+    );
+
+    ctx.stroke();
+  }
+
+  ctx.restore();
+};
+
+// 再スタート時の初期化
+const originalStart=start;
+
+start=function(mode){
+
+  breakEffects=[];
+  slowMotion=0;
+  lastShot=0;
+
+  originalStart(mode);
+};
+
+document.querySelector("#menu h1").innerHTML=
+  "NEON<br>OVERDRIVE<br>3.0";
+
+document.title="NEON OVERDRIVE 3.0";
+
+</script>
 </body>
 </html>
