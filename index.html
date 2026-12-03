@@ -1442,5 +1442,307 @@ document.querySelector("#menu h1").innerHTML=
 document.title="NEON OVERDRIVE 3.0";
 
 </script>
+<script>
+// NEON OVERDRIVE 4.0
+// HIGH SPEED EDITION
+
+spawn = function(type = 0){
+
+  if(type === 0 && enemies.length >= 25) return;
+
+  const size = type === 0 ? 65 :
+    type === 1 ? Math.min(155,W*.42) :
+    Math.min(260,W*.75);
+
+  const hp = type === 0 ?
+    8 + Math.floor(Math.random()*8) :
+    type === 1 ? 180 : 600;
+
+  enemies.push({
+    x: size/2 + Math.random()*(W-size),
+    y: -size/2,
+    size,
+    hp,
+    maxHp: hp,
+    type,
+    speed: type === 0 ?
+      3.5 + Math.random()*2.5 : 3,
+    phase: Math.random()*6.28
+  });
+};
+
+// 高速連射
+shoot = function(){
+
+  if(frame-lastShot < 4 && frame >= lastShot) return;
+
+  lastShot = frame;
+
+  const count = fever > 0 ? 9 :
+    level >= 4 ? 7 : 5;
+
+  for(let i=0;i<count;i++){
+
+    const angle = (i-(count-1)/2)*.065;
+
+    bullets.push({
+      x: player.x + (i-(count-1)/2)*5,
+      y: player.y-25,
+      vx: Math.sin(angle)*24,
+      vy: -Math.cos(angle)*24,
+      damage: 2,
+      color: fever > 0 ?
+        "hsl("+Math.random()*360+",100%,65%)" :
+        "#55ffff",
+      pierce: false
+    });
+  }
+};
+
+// 高速ゲーム進行
+update = function(){
+
+  frame++;
+
+  if(fever>0)fever--;
+  if(invincible>0)invincible--;
+
+  bomb=Math.min(100,bomb+.2);
+
+  // 敵を次々に出現させる
+  if(frame%16===0){
+
+    spawn();
+
+    if(level>=3 && enemies.length<18){
+      spawn();
+    }
+  }
+
+  // ボス出現
+  if(frame%3600===0){
+
+    spawn(2);
+    text("BIG BOSS",W/2,H*.3,"#ff55ff");
+
+  }else if(frame%1200===0){
+
+    spawn(1);
+    text("MINI BOSS",W/2,H*.3,"orange");
+  }
+
+  shoot();
+
+  const speed = slowMotion>0 ? .45 : 1;
+
+  if(slowMotion>0)slowMotion--;
+
+  // 弾の処理
+  for(let i=bullets.length-1;i>=0;i--){
+
+    const b=bullets[i];
+
+    b.x+=b.vx*speed;
+    b.y+=b.vy*speed;
+
+    if(b.y<-50 || b.y>H+50 ||
+       b.x<-50 || b.x>W+50){
+
+      bullets.splice(i,1);
+      continue;
+    }
+
+    for(let j=enemies.length-1;j>=0;j--){
+
+      const e=enemies[j];
+
+      // 写真が見えてから攻撃可能
+      if(e.y<e.size/2+20)continue;
+
+      if(Math.hypot(
+        b.x-e.x,b.y-e.y
+      )<e.size*.48){
+
+        e.hp-=b.damage;
+        e.flash=4;
+
+        bullets.splice(i,1);
+
+        if(e.hp<=0){
+
+          destroy(j);
+
+        }else{
+
+          // 連続ヒット演出
+          for(let k=0;k<3;k++){
+
+            if(particles.length>=500)break;
+
+            particles.push({
+              x:b.x,
+              y:b.y,
+              vx:(Math.random()-.5)*9,
+              vy:Math.random()*6,
+              life:10,
+              size:3+Math.random()*3,
+              color:"#ffffaa"
+            });
+          }
+
+          if(frame%3===0){
+            sound(120+Math.random()*100,
+              .035,"triangle",.018);
+          }
+        }
+
+        break;
+      }
+    }
+  }
+
+  // 敵の高速移動
+  for(let i=enemies.length-1;i>=0;i--){
+
+    const e=enemies[i];
+
+    if(e.flash>0)e.flash--;
+
+    if(e.type===0 || e.y<H*.28){
+
+      e.y+=e.speed*speed;
+    }
+
+    e.x+=Math.sin(
+      frame*.035+e.phase
+    )*1.4*speed;
+
+    e.x=Math.max(
+      e.size/2,
+      Math.min(W-e.size/2,e.x)
+    );
+
+    if(Math.hypot(
+      e.x-player.x,e.y-player.y
+    )<e.size/2+12){
+
+      hit();
+
+      if(e.type===0){
+
+        destroy(i);
+        continue;
+      }
+    }
+
+    if(e.y>H+100){
+      enemies.splice(i,1);
+    }
+  }
+
+  // 爆発
+  for(let i=particles.length-1;i>=0;i--){
+
+    const p=particles[i];
+
+    p.x+=p.vx*speed;
+    p.y+=p.vy*speed;
+
+    p.vx*=.96;
+    p.vy*=.96;
+    p.life--;
+
+    if(p.life<=0)particles.splice(i,1);
+  }
+
+  // 衝撃波
+  for(let i=rings.length-1;i>=0;i--){
+
+    rings[i].r+=5;
+    rings[i].life--;
+
+    if(rings[i].life<=0)rings.splice(i,1);
+  }
+
+  // スコア演出
+  for(let i=texts.length-1;i>=0;i--){
+
+    texts[i].y-=1.5;
+    texts[i].life--;
+
+    if(texts[i].life<=0)texts.splice(i,1);
+  }
+
+  // 撃破画像
+  for(let i=breakEffects.length-1;i>=0;i--){
+
+    breakEffects[i].life--;
+
+    if(breakEffects[i].life<=0){
+      breakEffects.splice(i,1);
+    }
+  }
+
+  shake*=.85;
+
+  if(frame%6===0)hud();
+};
+
+// ダメージを受けた敵の演出
+const speedDrawEnemy=drawEnemy;
+
+drawEnemy=function(e){
+
+  speedDrawEnemy(e);
+
+  if(e.flash>0){
+
+    ctx.save();
+
+    ctx.globalAlpha=.2;
+    ctx.fillStyle="#ffffff";
+
+    ctx.fillRect(
+      e.x-e.size/2,
+      e.y-e.size/2,
+      e.size,e.size
+    );
+
+    ctx.restore();
+  }
+
+  // 雑魚敵にもHPゲージを表示
+  if(e.type===0){
+
+    ctx.fillStyle="#222";
+
+    ctx.fillRect(
+      e.x-e.size/2,
+      e.y+e.size/2+4,
+      e.size,4
+    );
+
+    ctx.fillStyle="#55ff88";
+
+    ctx.fillRect(
+      e.x-e.size/2,
+      e.y+e.size/2+4,
+      e.size*Math.max(0,e.hp/e.maxHp),
+      4
+    );
+  }
+};
+
+// 背景も高速化
+stars.forEach(s=>{
+  s.s=5+Math.random()*10;
+});
+
+document.querySelector("#menu h1").innerHTML=
+  "NEON<br>OVERDRIVE<br>4.0";
+
+document.title="NEON OVERDRIVE 4.0";
+
+</script>
 </body>
 </html>
