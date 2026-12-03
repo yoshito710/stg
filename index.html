@@ -1,0 +1,973 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport"
+content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<title>NEON SHOOTER</title>
+
+<style>
+* {
+  box-sizing: border-box;
+  -webkit-tap-highlight-color: transparent;
+}
+
+body {
+  margin: 0;
+  background: #050510;
+  color: white;
+  font-family: sans-serif;
+  overflow: hidden;
+}
+
+canvas {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  touch-action: none;
+}
+
+#hud {
+  position: fixed;
+  top: max(15px, env(safe-area-inset-top));
+  left: 15px;
+  right: 15px;
+  display: flex;
+  justify-content: space-between;
+  pointer-events: none;
+  font-weight: bold;
+  z-index: 2;
+}
+
+#score {
+  color: cyan;
+  font-size: 25px;
+}
+
+#combo {
+  color: gold;
+}
+
+#life {
+  color: #ff4477;
+}
+
+#menu {
+  position: fixed;
+  inset: 0;
+  z-index: 5;
+  background: linear-gradient(145deg,#080820,#17082d);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 25px;
+  overflow-y: auto;
+}
+
+h1 {
+  font-size: 38px;
+  font-style: italic;
+  color: cyan;
+  text-shadow: 0 0 25px cyan;
+  text-align: center;
+  margin: 10px;
+}
+
+button, .upload {
+  background: #15152e;
+  border: 1px solid #555577;
+  color: white;
+  border-radius: 12px;
+  padding: 15px;
+  margin: 5px;
+  font-size: 16px;
+  font-weight: bold;
+  cursor: pointer;
+}
+
+.upload {
+  width: 280px;
+  text-align: center;
+}
+
+input[type=file] {
+  display: none;
+}
+
+#start {
+  background: cyan;
+  color: black;
+  width: 280px;
+  font-size: 22px;
+  border: none;
+  margin-top: 20px;
+}
+
+#bomb {
+  position: fixed;
+  right: 15px;
+  bottom: max(25px, env(safe-area-inset-bottom));
+  background: #ff2266;
+  z-index: 3;
+}
+
+#fullscreen {
+  position: fixed;
+  left: 15px;
+  bottom: max(25px, env(safe-area-inset-bottom));
+  z-index: 3;
+}
+
+#pause {
+  position: fixed;
+  right: 15px;
+  top: 65px;
+  z-index: 3;
+}
+
+#message {
+  color: gold;
+  text-align: center;
+}
+
+#level {
+  color: cyan;
+}
+</style>
+</head>
+
+<body>
+
+<canvas id="game"></canvas>
+
+<div id="hud">
+  <div>
+    SCORE
+    <div id="score">0</div>
+    <div id="level">WEAPON LV.1</div>
+  </div>
+
+  <div id="combo">COMBO ×0</div>
+  <div id="life">♥♥♥</div>
+</div>
+
+<button id="bomb">💥 BOMB ×3</button>
+<button id="fullscreen">⛶ 全画面</button>
+<button id="pause">Ⅱ</button>
+
+<div id="menu">
+  <h1>NEON<br>SHOOTER</h1>
+
+  <p id="message">敵の写真を設定してください</p>
+
+  <label class="upload" id="label0">
+    👾 雑魚敵の写真
+    <input type="file" accept="image/*"
+    onchange="loadImage(event,0)">
+  </label>
+
+  <label class="upload" id="label1">
+    ⚡ 中ボスの写真
+    <input type="file" accept="image/*"
+    onchange="loadImage(event,1)">
+  </label>
+
+  <label class="upload" id="label2">
+    👑 大ボスの写真
+    <input type="file" accept="image/*"
+    onchange="loadImage(event,2)">
+  </label>
+
+  <button id="start">GAME START</button>
+
+  <p style="color:#999;text-align:center">
+    指で移動・自動攻撃<br>
+    敵を倒して武器を強化しよう！
+  </p>
+</div>
+
+<script>
+
+const canvas = document.getElementById("game");
+const ctx = canvas.getContext("2d");
+
+let W, H;
+let images = [null,null,null];
+
+let player;
+let bullets = [];
+let enemies = [];
+let enemyBullets = [];
+let particles = [];
+let stars = [];
+let floatingTexts = [];
+
+let running = false;
+let paused = false;
+
+let score = 0;
+let combo = 0;
+let kills = 0;
+let level = 1;
+let life = 3;
+let bombs = 3;
+
+let frame = 0;
+let shake = 0;
+let flash = 0;
+let invincible = 0;
+let lastKill = 0;
+
+let audio;
+
+let highScore = 0;
+
+try {
+  highScore = Number(
+    localStorage.getItem("neonHighScore") || 0
+  );
+} catch(e) {}
+
+function resize() {
+  W = canvas.width = window.innerWidth;
+  H = canvas.height = window.innerHeight;
+
+  if(player) {
+    player.x = Math.min(player.x,W-20);
+    player.y = Math.min(player.y,H-80);
+  }
+
+  stars = Array.from({length:100},()=>({
+    x:Math.random()*W,
+    y:Math.random()*H,
+    speed:Math.random()*5+1,
+    size:Math.random()*2+0.5
+  }));
+}
+
+window.addEventListener("resize",resize);
+resize();
+
+function loadImage(event,index) {
+  const file = event.target.files[0];
+  if(!file) return;
+
+  const reader = new FileReader();
+
+  reader.onload = function() {
+    const img = new Image();
+
+    img.onload = function() {
+      images[index] = img;
+
+      document.getElementById("label"+index)
+        .childNodes[0].textContent =
+        ["👾 雑魚敵","⚡ 中ボス","👑 大ボス"][index]
+        +" 設定完了 ✓";
+    };
+
+    img.src = reader.result;
+  };
+
+  reader.readAsDataURL(file);
+}
+
+function sound(freq,duration,type="square",volume=0.04) {
+  if(!audio) return;
+
+  try {
+    const oscillator = audio.createOscillator();
+    const gain = audio.createGain();
+
+    oscillator.type = type;
+    oscillator.frequency.setValueAtTime(
+      freq,audio.currentTime
+    );
+
+    oscillator.frequency.exponentialRampToValueAtTime(
+      Math.max(30,freq/3),
+      audio.currentTime+duration
+    );
+
+    gain.gain.setValueAtTime(volume,audio.currentTime);
+
+    gain.gain.exponentialRampToValueAtTime(
+      0.001,audio.currentTime+duration
+    );
+
+    oscillator.connect(gain);
+    gain.connect(audio.destination);
+
+    oscillator.start();
+    oscillator.stop(audio.currentTime+duration);
+  } catch(e) {}
+}
+
+function startGame() {
+  try {
+    audio = audio || new (
+      window.AudioContext || window.webkitAudioContext
+    )();
+
+    audio.resume();
+  } catch(e) {}
+
+  player = {
+    x:W/2,
+    y:H*0.8
+  };
+
+  bullets = [];
+  enemies = [];
+  enemyBullets = [];
+  particles = [];
+  floatingTexts = [];
+
+  score = 0;
+  combo = 0;
+  kills = 0;
+  level = 1;
+  life = 3;
+  bombs = 3;
+  frame = 0;
+  shake = 0;
+  flash = 0;
+  invincible = 0;
+  lastKill = 0;
+
+  running = true;
+  paused = false;
+
+  document.getElementById("pause").textContent = "Ⅱ";
+  document.getElementById("menu").style.display = "none";
+
+  updateHUD();
+}
+
+document.getElementById("start").onclick = startGame;
+
+function updateHUD() {
+  document.getElementById("score").textContent = score;
+
+  document.getElementById("combo").textContent =
+    "COMBO ×"+combo;
+
+  document.getElementById("life").textContent =
+    "♥".repeat(Math.max(0,life));
+
+  document.getElementById("level").textContent =
+    "WEAPON LV."+level;
+
+  document.getElementById("bomb").textContent =
+    "💥 BOMB ×"+bombs;
+}
+
+function move(event) {
+  if(!running || paused) return;
+
+  player.x = Math.max(15,
+    Math.min(W-15,event.clientX));
+
+  player.y = Math.max(100,
+    Math.min(H-85,event.clientY-45));
+}
+
+canvas.addEventListener("pointerdown",event=>{
+  canvas.setPointerCapture(event.pointerId);
+  move(event);
+});
+
+canvas.addEventListener("pointermove",event=>{
+  if(event.buttons || event.pointerType==="touch") {
+    move(event);
+  }
+});
+
+function spawnEnemy(type=0) {
+  const size = type===0 ? 52 :
+    type===1 ? Math.min(130,W*0.35) :
+    Math.min(220,W*0.65);
+
+  const hp = type===0 ? 2 :
+    type===1 ? 45+level*5 :
+    150+level*10;
+
+  enemies.push({
+    x:size/2+Math.random()*(W-size),
+    y:-size,
+    size:size,
+    hp:hp,
+    maxHp:hp,
+    type:type,
+    speed:type===0 ? 2+Math.random()*2 : 1.5,
+    phase:Math.random()*Math.PI*2
+  });
+}
+
+function shoot() {
+  const count = Math.min(11,1+Math.floor(level/2)*2);
+
+  for(let i=0;i<count;i++) {
+    bullets.push({
+      x:player.x,
+      y:player.y-20,
+      vx:(i-(count-1)/2)*1.6,
+      vy:-14,
+      damage:1+Math.floor(level/4)
+    });
+  }
+
+  if(level>=5) {
+    bullets.push({
+      x:player.x-20,
+      y:player.y,
+      vx:0,
+      vy:-20,
+      damage:3,
+      laser:true
+    });
+
+    bullets.push({
+      x:player.x+20,
+      y:player.y,
+      vx:0,
+      vy:-20,
+      damage:3,
+      laser:true
+    });
+  }
+
+  if(frame%12===0) {
+    sound(750,0.05,"triangle",0.012);
+  }
+}
+
+function explode(x,y,color,count=30) {
+  for(let i=0;i<count;i++) {
+    if(particles.length>800) break;
+
+    const angle = Math.random()*Math.PI*2;
+    const speed = Math.random()*9+2;
+
+    particles.push({
+      x:x,
+      y:y,
+      vx:Math.cos(angle)*speed,
+      vy:Math.sin(angle)*speed,
+      life:Math.random()*30+15,
+      color:color,
+      size:Math.random()*6+2
+    });
+  }
+}
+
+function textEffect(text,x,y,color) {
+  floatingTexts.push({
+    text,x,y,color,life:60
+  });
+}
+
+function destroyEnemy(index) {
+  const e = enemies[index];
+
+  kills++;
+  combo++;
+  lastKill = frame;
+
+  const points = (e.type===0 ? 100 :
+    e.type===1 ? 2000 : 10000)
+    * Math.max(1,Math.floor(combo/5)+1);
+
+  score += points;
+
+  explode(
+    e.x,e.y,
+    e.type===0 ? "#ff9933" : "#ff33ff",
+    e.type===0 ? 30 : 180
+  );
+
+  textEffect("+"+points,e.x,e.y,"#ffff66");
+
+  sound(e.type===0 ? 140 : 65,
+    e.type===0 ? 0.12 : 0.6,
+    "sawtooth",0.06);
+
+  shake = e.type===0 ? 4 : 18;
+
+  if(e.type>0) {
+    flash = 12;
+    bombs = Math.min(5,bombs+1);
+  }
+
+  if(kills%10===0) {
+    level++;
+
+    textEffect(
+      "POWER UP!",
+      player.x,player.y-70,"cyan"
+    );
+
+    sound(1200,0.3,"triangle",0.08);
+  }
+
+  enemies.splice(index,1);
+  updateHUD();
+}
+
+function hitPlayer() {
+  if(invincible>0) return;
+
+  life--;
+  combo=0;
+  invincible=100;
+  shake=18;
+  flash=8;
+
+  explode(player.x,player.y,"#ff3355",70);
+
+  sound(80,0.3,"sawtooth",0.08);
+
+  updateHUD();
+
+  if(life<=0) gameOver();
+}
+
+function gameOver() {
+  running=false;
+
+  highScore=Math.max(highScore,score);
+
+  try {
+    localStorage.setItem(
+      "neonHighScore",highScore
+    );
+  } catch(e) {}
+
+  document.getElementById("message").innerHTML =
+    "GAME OVER<br><br>SCORE : "+score+
+    "<br>BEST : "+highScore;
+
+  document.getElementById("start").textContent =
+    "RETRY";
+
+  document.getElementById("menu").style.display =
+    "flex";
+}
+
+document.getElementById("bomb").onclick=()=>{
+  if(!running || paused || bombs<=0) return;
+
+  bombs--;
+  flash=20;
+  shake=25;
+  enemyBullets=[];
+
+  sound(50,0.7,"sawtooth",0.1);
+
+  for(let i=enemies.length-1;i>=0;i--) {
+    if(enemies[i].type===0) {
+      destroyEnemy(i);
+    } else {
+      enemies[i].hp-=60;
+
+      if(enemies[i].hp<=0) {
+        destroyEnemy(i);
+      }
+    }
+  }
+
+  for(let i=0;i<12;i++) {
+    explode(
+      Math.random()*W,
+      Math.random()*H,
+      "cyan",25
+    );
+  }
+
+  updateHUD();
+};
+
+document.getElementById("pause").onclick=()=>{
+  if(!running) return;
+
+  paused=!paused;
+
+  document.getElementById("pause").textContent =
+    paused ? "▶" : "Ⅱ";
+};
+
+document.getElementById("fullscreen").onclick=async()=>{
+  try {
+    if(document.fullscreenElement) {
+      await document.exitFullscreen();
+    } else if(document.documentElement.requestFullscreen) {
+      await document.documentElement.requestFullscreen();
+    } else {
+      alert(
+        "iPhoneではSafariの共有ボタンから"+
+        "「ホーム画面に追加」して起動してください。"
+      );
+    }
+  } catch(e) {
+    alert(
+      "ホーム画面に追加して起動すると"+
+      "全画面に近い表示で遊べます。"
+    );
+  }
+};
+
+function drawEnemy(e) {
+  ctx.save();
+
+  ctx.shadowBlur=18;
+  ctx.shadowColor=
+    e.type===0 ? "#ff5555" :
+    e.type===1 ? "#ff9900" : "#ff00ff";
+
+  ctx.beginPath();
+  ctx.arc(e.x,e.y,e.size/2,0,Math.PI*2);
+  ctx.fillStyle="#552255";
+  ctx.fill();
+  ctx.clip();
+
+  if(images[e.type]) {
+    const img=images[e.type];
+    const crop=Math.min(img.width,img.height);
+
+    ctx.drawImage(
+      img,
+      (img.width-crop)/2,
+      (img.height-crop)/2,
+      crop,crop,
+      e.x-e.size/2,
+      e.y-e.size/2,
+      e.size,e.size
+    );
+  } else {
+    ctx.font=e.size*0.65+"px sans-serif";
+    ctx.textAlign="center";
+    ctx.textBaseline="middle";
+
+    ctx.fillText(
+      ["👾","🤖","👑"][e.type],
+      e.x,e.y
+    );
+  }
+
+  ctx.restore();
+
+  if(e.type>0) {
+    ctx.fillStyle="#333";
+    ctx.fillRect(
+      e.x-e.size/2,e.y-e.size/2-15,
+      e.size,7
+    );
+
+    ctx.fillStyle="#ff2266";
+    ctx.fillRect(
+      e.x-e.size/2,e.y-e.size/2-15,
+      e.size*Math.max(0,e.hp/e.maxHp),7
+    );
+  }
+}
+
+function update() {
+  frame++;
+
+  if(invincible>0) invincible--;
+
+  if(combo>0 && frame-lastKill>180) {
+    combo=0;
+    updateHUD();
+  }
+
+  if(frame%Math.max(10,35-level*2)===0) {
+    spawnEnemy();
+  }
+
+  if(frame%900===0) {
+    spawnEnemy(1);
+    textEffect("WARNING!",W/2,H/3,"orange");
+  }
+
+  if(frame%1800===0) {
+    spawnEnemy(2);
+    textEffect("BOSS BATTLE",W/2,H/3,"red");
+  }
+
+  if(frame%Math.max(3,9-Math.floor(level/2))===0) {
+    shoot();
+  }
+
+  for(let i=bullets.length-1;i>=0;i--) {
+    const b=bullets[i];
+
+    b.x+=b.vx;
+    b.y+=b.vy;
+
+    if(b.y<-50 || b.x<0 || b.x>W) {
+      bullets.splice(i,1);
+      continue;
+    }
+
+    for(let j=enemies.length-1;j>=0;j--) {
+      const e=enemies[j];
+
+      if(Math.hypot(b.x-e.x,b.y-e.y)<e.size/2) {
+        e.hp-=b.damage;
+
+        explode(b.x,b.y,"#66ffff",3);
+
+        bullets.splice(i,1);
+
+        if(e.hp<=0) destroyEnemy(j);
+
+        break;
+      }
+    }
+  }
+
+  for(let i=enemies.length-1;i>=0;i--) {
+    const e=enemies[i];
+
+    if(e.type===0 || e.y<H*0.22) {
+      e.y+=e.speed;
+    }
+
+    e.x+=Math.sin(frame*0.025+e.phase)
+      *(e.type===0 ? 1.2 : 2);
+
+    e.x=Math.max(e.size/2,
+      Math.min(W-e.size/2,e.x));
+
+    if(e.type>0 && frame%45===0) {
+      const count=e.type===1 ? 7 : 16;
+
+      for(let j=0;j<count;j++) {
+        const a=Math.PI*2*j/count;
+
+        enemyBullets.push({
+          x:e.x,
+          y:e.y,
+          vx:Math.cos(a)*3.5,
+          vy:Math.sin(a)*3.5
+        });
+      }
+    }
+
+    if(Math.hypot(
+      player.x-e.x,player.y-e.y
+    )<e.size/2+12) {
+      hitPlayer();
+
+      if(e.type===0) {
+        enemies.splice(i,1);
+        continue;
+      }
+    }
+
+    if(e.y>H+e.size) {
+      enemies.splice(i,1);
+    }
+  }
+
+  for(let i=enemyBullets.length-1;i>=0;i--) {
+    const b=enemyBullets[i];
+
+    b.x+=b.vx;
+    b.y+=b.vy;
+
+    if(Math.hypot(
+      b.x-player.x,b.y-player.y
+    )<16) {
+      hitPlayer();
+      enemyBullets.splice(i,1);
+      continue;
+    }
+
+    if(b.x<-30 || b.x>W+30 ||
+       b.y<-30 || b.y>H+30) {
+      enemyBullets.splice(i,1);
+    }
+  }
+
+  for(let i=particles.length-1;i>=0;i--) {
+    const p=particles[i];
+
+    p.x+=p.vx;
+    p.y+=p.vy;
+    p.vx*=0.96;
+    p.vy*=0.96;
+    p.life--;
+
+    if(p.life<=0) particles.splice(i,1);
+  }
+
+  for(let i=floatingTexts.length-1;i>=0;i--) {
+    floatingTexts[i].y-=0.9;
+    floatingTexts[i].life--;
+
+    if(floatingTexts[i].life<=0) {
+      floatingTexts.splice(i,1);
+    }
+  }
+
+  shake*=0.85;
+  if(flash>0) flash--;
+}
+
+function draw() {
+  ctx.fillStyle="#050510";
+  ctx.fillRect(0,0,W,H);
+
+  ctx.save();
+
+  if(shake>1) {
+    ctx.translate(
+      (Math.random()-0.5)*shake,
+      (Math.random()-0.5)*shake
+    );
+  }
+
+  for(const s of stars) {
+    if(!paused) s.y+=s.speed;
+
+    if(s.y>H) {
+      s.y=0;
+      s.x=Math.random()*W;
+    }
+
+    ctx.fillStyle="#6688aa";
+    ctx.fillRect(s.x,s.y,s.size,s.speed*2);
+  }
+
+  if(player) {
+    ctx.save();
+
+    if(invincible>0 && frame%10<5) {
+      ctx.globalAlpha=0.3;
+    }
+
+    ctx.shadowBlur=20;
+    ctx.shadowColor="cyan";
+    ctx.fillStyle="cyan";
+
+    ctx.beginPath();
+    ctx.moveTo(player.x,player.y-24);
+    ctx.lineTo(player.x-19,player.y+20);
+    ctx.lineTo(player.x,player.y+10);
+    ctx.lineTo(player.x+19,player.y+20);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.fillStyle="white";
+    ctx.fillRect(player.x-3,player.y-5,6,14);
+
+    ctx.fillStyle="#ff8833";
+    ctx.fillRect(
+      player.x-5,player.y+20,
+      10,10+Math.random()*15
+    );
+
+    ctx.restore();
+  }
+
+  for(const b of bullets) {
+    ctx.shadowBlur=15;
+    ctx.shadowColor="cyan";
+    ctx.fillStyle=b.laser ? "#ffffff" : "#33ffff";
+
+    ctx.fillRect(
+      b.x-2,b.y,
+      b.laser ? 6 : 4,
+      b.laser ? 45 : 18
+    );
+  }
+
+  ctx.shadowBlur=0;
+
+  enemies.forEach(drawEnemy);
+
+  for(const b of enemyBullets) {
+    ctx.fillStyle="#ff3366";
+    ctx.shadowBlur=12;
+    ctx.shadowColor="red";
+
+    ctx.beginPath();
+    ctx.arc(b.x,b.y,5,0,Math.PI*2);
+    ctx.fill();
+  }
+
+  ctx.shadowBlur=0;
+
+  for(const p of particles) {
+    ctx.globalAlpha=Math.min(1,p.life/20);
+    ctx.fillStyle=p.color;
+    ctx.fillRect(p.x,p.y,p.size,p.size);
+  }
+
+  ctx.globalAlpha=1;
+
+  for(const f of floatingTexts) {
+    ctx.fillStyle=f.color;
+    ctx.font="bold 23px sans-serif";
+    ctx.textAlign="center";
+    ctx.fillText(f.text,f.x,f.y);
+  }
+
+  ctx.restore();
+
+  if(flash>0) {
+    ctx.fillStyle=
+      "rgba(255,255,255,"+
+      Math.min(0.7,flash/25)+")";
+
+    ctx.fillRect(0,0,W,H);
+  }
+
+  if(paused && running) {
+    ctx.fillStyle="rgba(0,0,0,0.6)";
+    ctx.fillRect(0,0,W,H);
+
+    ctx.fillStyle="white";
+    ctx.font="bold 36px sans-serif";
+    ctx.textAlign="center";
+    ctx.fillText("PAUSE",W/2,H/2);
+  }
+}
+
+let previousTime=0;
+let accumulator=0;
+
+function loop(time) {
+  const delta=Math.min(
+    50,time-(previousTime || time)
+  );
+
+  previousTime=time;
+
+  if(running && !paused) {
+    accumulator+=delta;
+
+    while(accumulator>=1000/60 && running) {
+      update();
+      accumulator-=1000/60;
+    }
+  } else {
+    accumulator=0;
+  }
+
+  draw();
+
+  requestAnimationFrame(loop);
+}
+
+requestAnimationFrame(loop);
+
+</script>
+</body>
+</html>
