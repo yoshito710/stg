@@ -2011,9 +2011,14 @@ async function connectGemini(){
     }
 
     const preferred=
-      models.find(m=>m.name==="models/gemini-2.5-flash")||
-      models.find(m=>/flash/i.test(m.name))||
-      models[0];
+  models.find(m=>m.name==="models/gemini-3.5-flash-lite")||
+  models.find(m=>m.name==="models/gemini-3.5-flash")||
+  models.find(m=>/flash/i.test(m.name)&&!/2\.5/.test(m.name))||
+  models.find(m=>!/2\.5/.test(m.name));
+
+if(!preferred){
+  throw Error("利用可能なGeminiモデルがありません");
+}
 
     geminiKey=key;
     geminiModel=preferred.name;
