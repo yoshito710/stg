@@ -1206,5 +1206,1319 @@ if(s)restore(JSON.parse(s));
 else refresh();
 }catch(e){refresh()}
 </script>
+<script>
+/* 家具ライブラリ・Gemini AI拡張 */
+
+let geminiKey = "";
+let geminiModel = "";
+let pendingModel = null;
+let pendingLayout = null;
+let originalLayout = null;
+let aiBusy = false;
+let aiHistory = [];
+
+let furnitureLibrary = [];
+
+try {
+  furnitureLibrary = JSON.parse(
+    localStorage.getItem("furniture-library-v1") || "[]"
+  );
+} catch(e) {}
+
+const extensionStyle = document.createElement("style");
+
+extensionStyle.textContent = `
+.ext-row {
+  display:flex;
+  gap:5px;
+  margin:5px 0;
+}
+.ext-row button {
+  flex:1;
+}
+.ext-dialog {
+  width:min(96%,480px);
+  max-height:88dvh;
+}
+.ext-dialog textarea {
+  width:100%;
+  font-size:16px;
+  padding:10px;
+  border:1px solid #ccd2da;
+  border-radius:8px;
+  resize:vertical;
+}
+.ext-dialog input:not([type=file]) {
+  width:100%;
+}
+.ext-dialog select {
+  width:100%;
+}
+.ext-dialog button {
+  min-height:40px;
+}
+.ext-title {
+  font-size:18px;
+  font-weight:bold;
+  margin-bottom:10px;
+}
+.ext-note {
+  font-size:12px;
+  color:#68717d;
+  line-height:1.6;
+}
+.ext-message {
+  white-space:pre-wrap;
+  overflow-wrap:anywhere;
+  background:#f1f4f8;
+  padding:12px;
+  border-radius:10px;
+  margin:8px 0;
+  font-size:14px;
+  line-height:1.6;
+}
+.ext-user {
+  background:#dceaff;
+}
+#aiMessages {
+  max-height:38dvh;
+  overflow:auto;
+}
+#modelPreview {
+  height:220px;
+  background:#e8edf3;
+  border-radius:10px;
+  overflow:hidden;
+}
+#modelPreview canvas {
+  width:100%;
+  height:100%;
+  display:block;
+}
+`;
+
+document.head.appendChild(extensionStyle);
+
+document.body.insertAdjacentHTML("beforeend", `
+<dialog id="addMenu" class="ext-dialog">
+  <div class="ext-title">家具を追加</div>
+  <button style="width:100%" onclick="normalFurniture()">
+    通常の家具追加
+  </button>
+  <button style="width:100%" onclick="openFurnitureCode()">
+    コードから家具追加
+  </button>
+  <button style="width:100%" onclick="openLibrary()">
+    家具ライブラリ
+  </button>
+  <button style="width:100%" onclick="openPhotoAI()">
+    写真からAI家具生成
+  </button>
+  <button style="width:100%" onclick="$('addMenu').close()">
+    閉じる
+  </button>
+</dialog>
+
+<dialog id="codeDialog" class="ext-dialog">
+  <div class="ext-title">オリジナル家具</div>
+  <div class="ext-note">
+    ChatGPTなどが生成した家具JSONを貼り付けてください。
+  </div>
+  <textarea id="furnitureCode" rows="8"
+    placeholder="家具JSONを入力"></textarea>
+  <div class="ext-row">
+    <button onclick="copyFurniturePrompt()">AI用指示をコピー</button>
+    <button onclick="previewCode()">プレビュー</button>
+  </div>
+  <div id="modelPreview"></div>
+  <div id="modelInfo" class="ext-note"></div>
+  <div class="ext-row">
+    <button class="primary" onclick="registerModel(true)">
+      保存して配置
+    </button>
+    <button onclick="registerModel(false)">
+      保存のみ
+    </button>
+  </div>
+  <button style="width:100%" onclick="replaceModel()">
+    選択中の家具と差し替え
+  </button>
+  <button style="width:100%" onclick="closeCodeDialog()">
+    閉じる
+  </button>
+</dialog>
+
+<dialog id="libraryDialog" class="ext-dialog">
+  <div class="ext-title">家具ライブラリ</div>
+  <select id="librarySelect"></select>
+  <div id="libraryInfo" class="ext-message"></div>
+  <div class="ext-row">
+    <button class="primary" onclick="placeLibrary()">配置</button>
+    <button onclick="editLibrary()">コード表示</button>
+    <button class="danger" onclick="deleteLibrary()">削除</button>
+  </div>
+  <button style="width:100%" onclick="$('libraryDialog').close()">
+    閉じる
+  </button>
+</dialog>
+
+<dialog id="apiDialog" class="ext-dialog">
+  <div class="ext-title">Gemini AI接続</div>
+  <p class="ext-note">
+    APIキーはページを開いている間だけ保持します。
+    保存データには含まれません。
+  </p>
+  <input id="geminiInput" type="password"
+    autocomplete="off" placeholder="Gemini APIキー">
+  <select id="geminiModels" hidden></select>
+  <div id="apiStatus" class="ext-note"></div>
+  <button class="primary" style="width:100%"
+    onclick="connectGemini()">接続確認</button>
+  <button style="width:100%"
+    onclick="$('apiDialog').close()">閉じる</button>
+</dialog>
+
+<dialog id="aiDialog" class="ext-dialog">
+  <div class="ext-title">AIインテリア相談</div>
+  <div id="aiMessages"></div>
+  <textarea id="aiQuestion" rows="3"
+    placeholder="家具配置や生活動線について相談"></textarea>
+  <div class="ext-row">
+    <button onclick="quickAI('現在の家具配置を評価して')">
+      配置評価
+    </button>
+    <button onclick="quickAI('生活動線を改善する配置を提案して')">
+      動線改善
+    </button>
+  </div>
+  <div class="ext-row">
+    <button onclick="quickAI('ポケカを快適に遊べる配置を提案して')">
+      ポケカ
+    </button>
+    <button onclick="quickAI('収納効率を改善する配置を提案して')">
+      収納改善
+    </button>
+  </div>
+  <button class="primary" style="width:100%"
+    onclick="sendAI()">AIに相談する</button>
+  <div id="aiProposal" hidden>
+    <hr>
+    <div class="ext-row">
+      <button onclick="previewLayout(false)">2D確認</button>
+      <button onclick="previewLayout(true)">3D確認</button>
+    </div>
+    <div class="ext-row">
+      <button class="primary" onclick="applyLayout()">適用</button>
+      <button onclick="cancelLayout()">キャンセル</button>
+    </div>
+  </div>
+  <div class="ext-row">
+    <button onclick="clearAI()">会話リセット</button>
+    <button onclick="lockAI()">AIロック</button>
+  </div>
+  <button style="width:100%" onclick="closeAI()">閉じる</button>
+</dialog>
+
+<dialog id="photoAIDialog" class="ext-dialog">
+  <div class="ext-title">写真から家具を生成</div>
+  <input id="aiFurniturePhoto" type="file" accept="image/*">
+  <img id="aiPhotoPreview"
+    style="max-width:100%;max-height:180px">
+  <input id="aiFurnitureName" placeholder="家具名">
+  <div class="fields">
+    <label>幅(cm)<input id="aiFW" type="number" value="100"></label>
+    <label>奥行(cm)<input id="aiFD" type="number" value="60"></label>
+    <label>高さ(cm)<input id="aiFH" type="number" value="80"></label>
+  </div>
+  <textarea id="aiFurnitureNote" rows="2"
+    placeholder="補足情報（任意）"></textarea>
+  <div id="photoAIStatus" class="ext-note"></div>
+  <button class="primary" style="width:100%"
+    onclick="generateFurniture()">AIで家具を生成</button>
+  <button style="width:100%"
+    onclick="$('photoAIDialog').close()">閉じる</button>
+</dialog>
+`);
+
+const oldAdd = add;
+
+document.querySelector(
+  'button[onclick="add()"]'
+).onclick = () => $("addMenu").showModal();
+
+const aiButton = document.createElement("button");
+
+aiButton.textContent = "AI相談";
+aiButton.className = "primary";
+aiButton.onclick = openAI;
+
+document.querySelector("header .options")
+  .appendChild(aiButton);
+
+function normalFurniture(){
+  $("addMenu").close();
+  oldAdd(false);
+}
+
+/* 家具データの仕様 */
+
+const furniturePrompt = `
+家具を3Dモデル化してください。
+出力はJSONのみとします。
+
+単位はすべてcm。
+widthは幅、depthは奥行、heightは高さ。
+座標原点は家具の床面中央。
+Xは左右、Yは高さ、Zは前後。
+正のZが家具の正面です。
+
+形式:
+{
+  "name":"家具名",
+  "width":100,
+  "depth":60,
+  "height":80,
+  "parts":[
+    {
+      "shape":"box",
+      "size":[100,5,60],
+      "position":[0,77.5,0],
+      "rotation":[0,0,0],
+      "color":"#886644",
+      "opacity":1
+    }
+  ]
+}
+
+shapeは以下から選択:
+box, cylinder, sphere, cone, hemisphere, roundedBox
+
+sizeは[X方向幅,Y方向高さ,Z方向奥行]。
+positionはパーツ中心座標。
+rotationは度数法。
+opacityは0から1。
+色は6桁の16進数。
+パーツは最大150個。
+実行可能なJavaScriptは出力しない。
+写真と寸法を参考に家具の形状を再現する。
+`;
+
+async function copyFurniturePrompt(){
+  try {
+    await navigator.clipboard.writeText(furniturePrompt);
+    alert("AI用の指示をコピーしました");
+  } catch(e) {
+    $("furnitureCode").value = furniturePrompt;
+  }
+}
+
+function extractJSON(text){
+  const clean = String(text)
+    .replace(/^\s*\x60\x60\x60(?:json)?\s*/i,"")
+    .replace(/\s*\x60\x60\x60\s*$/,"")
+    .trim();
+
+  return JSON.parse(clean);
+}
+
+function validNumber(v,min,max){
+  const n = Number(v);
+  if(!Number.isFinite(n) || n<min || n>max){
+    throw Error("寸法または座標が不正です");
+  }
+  return n;
+}
+
+function validVector(v,min,max){
+  if(!Array.isArray(v) || v.length!==3){
+    throw Error("座標形式が不正です");
+  }
+  return v.map(n=>validNumber(n,min,max));
+}
+
+function validateModel(m){
+  if(!m || typeof m!=="object"){
+    throw Error("家具データが不正です");
+  }
+
+  if(!Array.isArray(m.parts) ||
+     !m.parts.length ||
+     m.parts.length>150){
+    throw Error("パーツ数は1〜150個にしてください");
+  }
+
+  const shapes = [
+    "box","cylinder","sphere",
+    "cone","hemisphere","roundedBox"
+  ];
+
+  return {
+    name:String(m.name||"オリジナル家具").slice(0,80),
+    width:validNumber(m.width,1,1000),
+    depth:validNumber(m.depth,1,1000),
+    height:validNumber(m.height,1,1000),
+
+    parts:m.parts.map(p=>{
+      if(!shapes.includes(p.shape)){
+        throw Error("未対応の形状: "+p.shape);
+      }
+
+      return {
+        shape:p.shape,
+        size:validVector(p.size,.1,1000),
+        position:validVector(p.position,-1000,1000),
+        rotation:validVector(
+          p.rotation||[0,0,0],-3600,3600
+        ),
+        color:/^#[0-9a-f]{6}$/i.test(p.color)
+          ?p.color:"#aaaaaa",
+        opacity:validNumber(p.opacity??1,0,1)
+      };
+    })
+  };
+}
+
+/* オリジナル3Dモデル描画 */
+
+function createCustomGroup(model,w,d,h){
+  const group = new T.Group();
+
+  model.parts.forEach(p=>{
+    let geo;
+
+    switch(p.shape){
+      case "cylinder":
+        geo=new T.CylinderGeometry(.5,.5,1,32);
+        break;
+      case "sphere":
+        geo=new T.SphereGeometry(.5,24,16);
+        break;
+      case "cone":
+        geo=new T.ConeGeometry(.5,1,32);
+        break;
+      case "hemisphere":
+        geo=new T.SphereGeometry(
+          .5,24,16,0,Math.PI*2,0,Math.PI/2
+        );
+        geo.translate(0,-.25,0);
+        geo.scale(1,2,1);
+        break;
+      case "roundedBox":
+      case "box":
+      default:
+        geo=new T.BoxGeometry(1,1,1);
+    }
+
+    const mat = new T.MeshStandardMaterial({
+      color:p.color,
+      transparent:p.opacity<1,
+      opacity:p.opacity,
+      depthWrite:p.opacity>=1
+    });
+
+    const mesh = new T.Mesh(geo,mat);
+
+    mesh.scale.set(
+      p.size[0]/100,
+      p.size[1]/100,
+      p.size[2]/100
+    );
+
+    mesh.position.set(
+      p.position[0]/100,
+      p.position[1]/100,
+      p.position[2]/100
+    );
+
+    mesh.rotation.set(
+      p.rotation[0]*Math.PI/180,
+      p.rotation[1]*Math.PI/180,
+      p.rotation[2]*Math.PI/180
+    );
+
+    group.add(mesh);
+  });
+
+  group.scale.set(
+    w/model.width,
+    h/model.height,
+    d/model.depth
+  );
+
+  return group;
+}
+
+const oldMakeFurniture = makeFurniture;
+
+makeFurniture = function(o,i){
+  if(!o.customModel || o.area){
+    oldMakeFurniture(o,i);
+    return;
+  }
+
+  try {
+    const model=validateModel(o.customModel);
+
+    const group=createCustomGroup(
+      model,o.w,o.h,heightOf(o)
+    );
+
+    group.position.set(o.x/100,0,o.y/100);
+    group.rotation.y=-o.a*Math.PI/180;
+
+    scene.add(group);
+  } catch(e) {
+    oldMakeFurniture(o,i);
+  }
+};
+
+/* 家具プレビュー */
+
+let previewRenderer=null;
+let previewScene=null;
+let previewCamera=null;
+let previewGroup=null;
+let previewFrame=null;
+
+function disposePreview(){
+  if(previewFrame){
+    cancelAnimationFrame(previewFrame);
+    previewFrame=null;
+  }
+
+  if(previewScene){
+    previewScene.traverse(o=>{
+      if(o.geometry)o.geometry.dispose();
+      if(o.material)o.material.dispose();
+    });
+  }
+
+  if(previewRenderer){
+    previewRenderer.dispose();
+    previewRenderer.domElement.remove();
+    previewRenderer=null;
+  }
+
+  previewScene=null;
+}
+
+async function showModelPreview(model){
+  disposePreview();
+
+  if(!T){
+    T=await import(
+      "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js"
+    );
+  }
+
+  if(!$("codeDialog").open)return;
+
+  const el=$("modelPreview");
+
+  previewScene=new T.Scene();
+  previewScene.background=new T.Color("#e8edf3");
+
+  previewCamera=new T.PerspectiveCamera(
+    45,el.clientWidth/220,.01,100
+  );
+
+  previewRenderer=new T.WebGLRenderer({
+    antialias:true
+  });
+
+  previewRenderer.setPixelRatio(
+    Math.min(devicePixelRatio,2)
+  );
+
+  previewRenderer.setSize(el.clientWidth,220);
+
+  el.appendChild(previewRenderer.domElement);
+
+  previewScene.add(
+    new T.HemisphereLight(0xffffff,0x777777,2.5)
+  );
+
+  const light=new T.DirectionalLight(0xffffff,2);
+  light.position.set(3,5,4);
+  previewScene.add(light);
+
+  previewGroup=createCustomGroup(
+    model,model.width,model.depth,model.height
+  );
+
+  previewScene.add(previewGroup);
+
+  const size=Math.max(
+    model.width,model.depth,model.height
+  )/100;
+
+  previewCamera.position.set(
+    size*1.8,size*1.4,size*1.8
+  );
+
+  previewCamera.lookAt(0,model.height/200,0);
+
+  function animate(){
+    if(!previewRenderer)return;
+    previewGroup.rotation.y+=.009;
+
+    previewRenderer.render(
+      previewScene,previewCamera
+    );
+
+    previewFrame=requestAnimationFrame(animate);
+  }
+
+  animate();
+}
+
+function openFurnitureCode(){
+  $("addMenu").close();
+  pendingModel=null;
+  $("furnitureCode").value="";
+  $("modelInfo").textContent="";
+  $("codeDialog").showModal();
+}
+
+async function previewCode(){
+  try {
+    pendingModel=validateModel(
+      extractJSON($("furnitureCode").value)
+    );
+
+    $("modelInfo").textContent=
+      pendingModel.name+" / "+
+      pendingModel.width+"×"+
+      pendingModel.depth+"×"+
+      pendingModel.height+"cm / "+
+      pendingModel.parts.length+"パーツ";
+
+    await showModelPreview(pendingModel);
+
+  } catch(e) {
+    pendingModel=null;
+    $("modelInfo").textContent=e.message;
+  }
+}
+
+function closeCodeDialog(){
+  disposePreview();
+  $("codeDialog").close();
+}
+
+$("codeDialog").addEventListener(
+  "close",disposePreview
+);
+
+function saveLibrary(){
+  try {
+    localStorage.setItem(
+      "furniture-library-v1",
+      JSON.stringify(furnitureLibrary)
+    );
+    return true;
+  } catch(e) {
+    alert("家具ライブラリの保存容量が不足しています");
+    return false;
+  }
+}
+
+function placeModel(model){
+  checkpoint();
+
+  items.push(normalize({
+    n:model.name,
+    w:model.width,
+    h:model.depth,
+    height3:model.height,
+    x:view[0]+view[2]/2,
+    y:view[1]+view[3]/2,
+    a:0,
+    opacity:1,
+    color:model.parts[0].color,
+    customModel:JSON.parse(JSON.stringify(model))
+  }));
+
+  sel=items.length-1;
+  done();
+}
+
+function registerModel(place){
+  try {
+    const model=validateModel(
+      extractJSON($("furnitureCode").value)
+    );
+
+    furnitureLibrary.push(model);
+
+    if(!saveLibrary()){
+      furnitureLibrary.pop();
+      return;
+    }
+
+    if(place)placeModel(model);
+
+    closeCodeDialog();
+
+    alert(place?"家具を追加しました":"家具を保存しました");
+
+  } catch(e) {
+    alert(e.message);
+  }
+}
+
+function replaceModel(){
+  if(sel<0){
+    alert("先に差し替える家具を選択してください");
+    return;
+  }
+
+  try {
+    const model=validateModel(
+      extractJSON($("furnitureCode").value)
+    );
+
+    checkpoint();
+
+    items[sel].customModel=model;
+
+    done();
+    closeCodeDialog();
+
+  } catch(e) {
+    alert(e.message);
+  }
+}
+
+/* 家具ライブラリ */
+
+function refreshLibrary(){
+  const el=$("librarySelect");
+
+  el.innerHTML="";
+
+  furnitureLibrary.forEach((m,i)=>{
+    el.add(new Option(m.name,i));
+  });
+
+  updateLibraryInfo();
+}
+
+function updateLibraryInfo(){
+  const m=furnitureLibrary[
+    Number($("librarySelect").value)
+  ];
+
+  $("libraryInfo").textContent=m
+    ?m.name+"\n"+
+      m.width+"×"+m.depth+"×"+m.height+"cm\n"+
+      m.parts.length+"パーツ"
+    :"登録された家具はありません";
+}
+
+$("librarySelect").onchange=updateLibraryInfo;
+
+function openLibrary(){
+  $("addMenu").close();
+  refreshLibrary();
+  $("libraryDialog").showModal();
+}
+
+function placeLibrary(){
+  const m=furnitureLibrary[
+    Number($("librarySelect").value)
+  ];
+
+  if(!m)return;
+
+  placeModel(m);
+  $("libraryDialog").close();
+}
+
+function editLibrary(){
+  const m=furnitureLibrary[
+    Number($("librarySelect").value)
+  ];
+
+  if(!m)return;
+
+  $("libraryDialog").close();
+  $("furnitureCode").value=JSON.stringify(m,null,2);
+  $("codeDialog").showModal();
+  previewCode();
+}
+
+function deleteLibrary(){
+  const i=Number($("librarySelect").value);
+
+  if(!furnitureLibrary[i])return;
+  if(!confirm("ライブラリから削除しますか？"))return;
+
+  furnitureLibrary.splice(i,1);
+  saveLibrary();
+  refreshLibrary();
+}
+
+/* Gemini API */
+
+let afterConnection=null;
+
+function requireAI(callback){
+  if(geminiKey && geminiModel){
+    callback();
+    return;
+  }
+
+  afterConnection=callback;
+  $("apiStatus").textContent="";
+  $("apiDialog").showModal();
+}
+
+async function connectGemini(){
+  const key=$("geminiInput").value.trim();
+
+  if(!key){
+    $("apiStatus").textContent="APIキーを入力してください";
+    return;
+  }
+
+  $("apiStatus").textContent="接続確認中…";
+
+  try {
+    const response=await fetch(
+      "https://generativelanguage.googleapis.com/v1beta/models?pageSize=100",
+      {
+        headers:{"x-goog-api-key":key}
+      }
+    );
+
+    const data=await response.json();
+
+    if(!response.ok){
+      throw Error(data.error?.message||"接続失敗");
+    }
+
+    const models=(data.models||[]).filter(m=>
+      m.supportedGenerationMethods?.includes(
+        "generateContent"
+      ) &&
+      /gemini/i.test(m.name) &&
+      !/embedding|tts|image-generation|live/i.test(m.name)
+    );
+
+    if(!models.length){
+      throw Error("利用可能なGeminiモデルがありません");
+    }
+
+    const preferred=
+      models.find(m=>m.name==="models/gemini-2.5-flash")||
+      models.find(m=>/flash/i.test(m.name))||
+      models[0];
+
+    geminiKey=key;
+    geminiModel=preferred.name;
+
+    $("geminiInput").value="";
+    $("apiDialog").close();
+
+    const callback=afterConnection;
+    afterConnection=null;
+
+    if(callback)callback();
+
+  } catch(e) {
+    geminiKey="";
+    geminiModel="";
+    $("apiStatus").textContent=e.message;
+  }
+}
+
+async function geminiRequest(parts,jsonMode=false){
+  if(!geminiKey || !geminiModel){
+    throw Error("Geminiに接続してください");
+  }
+
+  const config={
+    temperature:.4,
+    maxOutputTokens:8192
+  };
+
+  if(jsonMode){
+    config.responseMimeType="application/json";
+  }
+
+  const response=await fetch(
+    "https://generativelanguage.googleapis.com/v1beta/"+
+    geminiModel+":generateContent",
+    {
+      method:"POST",
+      headers:{
+        "Content-Type":"application/json",
+        "x-goog-api-key":geminiKey
+      },
+      body:JSON.stringify({
+        contents:[{
+          role:"user",
+          parts
+        }],
+        generationConfig:config
+      })
+    }
+  );
+
+  const data=await response.json();
+
+  if(!response.ok){
+    throw Error(data.error?.message||"AI通信エラー");
+  }
+
+  const text=(data.candidates?.[0]?.content?.parts||[])
+    .filter(p=>!p.thought)
+    .map(p=>p.text||"")
+    .join("");
+
+  if(!text)throw Error("AIから回答を取得できませんでした");
+
+  return text;
+}
+
+/* AI相談 */
+
+function openAI(){
+  requireAI(()=>{
+    $("aiDialog").showModal();
+
+    if(!$("aiMessages").children.length){
+      addAIMessage(
+        "現在の間取りと家具配置を確認できます。"+
+        "どのような部屋にしたいですか？"
+      );
+    }
+  });
+}
+
+function addAIMessage(text,user=false){
+  const el=document.createElement("div");
+
+  el.className="ext-message"+(user?" ext-user":"");
+  el.textContent=text;
+
+  $("aiMessages").appendChild(el);
+
+  $("aiMessages").scrollTop=
+    $("aiMessages").scrollHeight;
+
+  return el;
+}
+
+function quickAI(text){
+  $("aiQuestion").value=text;
+  sendAI();
+}
+
+function roomContext(){
+  return {
+    unit:"cm",
+    coordinateSystem:"Xは右、Yは下。家具座標は中心。",
+    rooms:spaces,
+    walls,
+    openings,
+    bridges,
+    fixtures,
+    aircons,
+    ceiling,
+
+    furniture:items.map((o,i)=>({
+      id:i,
+      name:o.n,
+      x:o.x,
+      y:o.y,
+      width:o.w,
+      depth:o.h,
+      height:heightOf(o),
+      angle:o.a,
+      kind:kindOf(o),
+      area:!!o.area
+    }))
+  };
+}
+
+async function sendAI(){
+  if(aiBusy)return;
+
+  const question=$("aiQuestion").value.trim();
+
+  if(!question)return;
+
+  cancelLayout();
+
+  aiBusy=true;
+  $("aiQuestion").value="";
+
+  addAIMessage(question,true);
+
+  const loading=addAIMessage("間取りを分析中…");
+
+  const snapshot=JSON.stringify(items);
+
+  try {
+    const prompt=`
+あなたは日本の住宅に詳しいインテリア専門家です。
+以下の間取りと家具配置を分析してください。
+
+${JSON.stringify(roomContext())}
+
+会話履歴:
+${JSON.stringify(aiHistory.slice(-8))}
+
+相談:
+${question}
+
+回答形式:
+{
+  "answer":"日本語での説明",
+  "moves":[
+    {"id":0,"x":500,"y":700,"angle":90}
+  ]
+}
+
+家具の移動が不要な相談ではmovesを空配列にする。
+既存家具のIDのみ使用する。
+家具の中心座標を指定する。
+壁や固定設備との干渉を避ける。
+扉と開口部を塞がない。
+家具の寸法は変更しない。
+不明な寸法は推測であると説明する。
+JSONのみ出力する。
+`;
+
+    const raw=await geminiRequest(
+      [{text:prompt}],true
+    );
+
+    const result=extractJSON(raw);
+
+    loading.textContent=String(
+      result.answer||"配置を分析しました"
+    );
+
+    aiHistory.push({
+      question,
+      answer:loading.textContent
+    });
+
+    if(Array.isArray(result.moves)&&result.moves.length){
+
+      if(JSON.stringify(items)!==snapshot){
+        addAIMessage(
+          "相談中に家具配置が変更されたため、"+
+          "配置提案を適用できません。"
+        );
+        return;
+      }
+
+      pendingLayout=JSON.parse(snapshot);
+
+      const seen=new Set();
+
+      result.moves.forEach(m=>{
+        const id=Number(m.id);
+
+        if(!Number.isInteger(id)||
+           !pendingLayout[id]||
+           seen.has(id)){
+          throw Error("AIの家具指定が不正です");
+        }
+
+        seen.add(id);
+
+        const x=validNumber(m.x,0,980);
+        const y=validNumber(m.y,0,1050);
+        const a=validNumber(m.angle,-3600,3600);
+
+        pendingLayout[id].x=x;
+        pendingLayout[id].y=y;
+        pendingLayout[id].a=a;
+      });
+
+      originalLayout=JSON.parse(snapshot);
+
+      $("aiProposal").hidden=false;
+
+      addAIMessage(
+        "配置案を作成しました。"+
+        "プレビューで確認してから適用してください。"
+      );
+    }
+
+  } catch(e) {
+    pendingLayout=null;
+    originalLayout=null;
+    $("aiProposal").hidden=true;
+    loading.textContent="エラー："+e.message;
+  } finally {
+    aiBusy=false;
+  }
+}
+
+/* AI配置プレビュー */
+
+let layoutPreviewActive=false;
+
+const originalSave=save;
+
+save=function(){
+  if(layoutPreviewActive)return;
+  originalSave();
+};
+
+function previewLayout(use3D){
+  if(!pendingLayout)return;
+
+  layoutPreviewActive=true;
+
+  items=JSON.parse(JSON.stringify(pendingLayout));
+
+  sel=-1;
+  refresh();
+
+  $("aiDialog").close();
+
+  showProposalBar();
+
+  if(use3D)open3D();
+}
+
+const proposalBar=document.createElement("div");
+
+proposalBar.style.cssText=
+  "position:fixed;top:0;left:0;right:0;"+
+  "z-index:200;background:#dceaff;padding:6px;"+
+  "text-align:center;display:none";
+
+proposalBar.innerHTML=`
+  <strong>AI配置プレビュー</strong>
+  <div>
+    <button onclick="applyLayout()">適用</button>
+    <button onclick="cancelLayout()">元に戻す</button>
+    <button onclick="returnAI()">AI相談に戻る</button>
+  </div>
+`;
+
+document.body.appendChild(proposalBar);
+
+function showProposalBar(){
+  proposalBar.style.display="block";
+}
+
+function returnAI(){
+  close3D();
+
+  if(originalLayout){
+    items=JSON.parse(JSON.stringify(originalLayout));
+    refresh();
+  }
+
+  layoutPreviewActive=false;
+  proposalBar.style.display="none";
+
+  $("aiDialog").showModal();
+}
+
+function applyLayout(){
+  if(!pendingLayout || !originalLayout)return;
+
+  const next=JSON.parse(JSON.stringify(pendingLayout));
+
+  items=JSON.parse(JSON.stringify(originalLayout));
+
+  layoutPreviewActive=false;
+
+  checkpoint();
+
+  items=next;
+  sel=-1;
+
+  pendingLayout=null;
+  originalLayout=null;
+
+  $("aiProposal").hidden=true;
+  proposalBar.style.display="none";
+
+  close3D();
+  done();
+
+  if($("aiDialog").open){
+    $("aiDialog").close();
+  }
+}
+
+function cancelLayout(){
+  if(layoutPreviewActive && originalLayout){
+    items=JSON.parse(JSON.stringify(originalLayout));
+    sel=-1;
+    refresh();
+  }
+
+  layoutPreviewActive=false;
+  pendingLayout=null;
+  originalLayout=null;
+
+  $("aiProposal").hidden=true;
+  proposalBar.style.display="none";
+
+  if(active3D)close3D();
+}
+
+function closeAI(){
+  cancelLayout();
+  $("aiDialog").close();
+}
+
+function clearAI(){
+  if(aiBusy)return;
+
+  cancelLayout();
+  aiHistory=[];
+  $("aiMessages").innerHTML="";
+  addAIMessage("新しい相談を開始しました");
+}
+
+function lockAI(){
+  if(aiBusy)return;
+
+  cancelLayout();
+  geminiKey="";
+  geminiModel="";
+  aiHistory=[];
+  $("aiMessages").innerHTML="";
+  $("aiDialog").close();
+}
+
+/* 写真から家具生成 */
+
+function openPhotoAI(){
+  $("addMenu").close();
+
+  requireAI(()=>{
+    $("photoAIDialog").showModal();
+  });
+}
+
+$("aiFurniturePhoto").onchange=()=>{
+  const f=$("aiFurniturePhoto").files[0];
+
+  if(!f)return;
+
+  const reader=new FileReader();
+
+  reader.onload=()=>{
+    $("aiPhotoPreview").src=reader.result;
+  };
+
+  reader.readAsDataURL(f);
+};
+
+async function compressPhoto(file){
+  const url=URL.createObjectURL(file);
+
+  try {
+    const image=new Image();
+
+    await new Promise((resolve,reject)=>{
+      image.onload=resolve;
+      image.onerror=reject;
+      image.src=url;
+    });
+
+    const canvas=document.createElement("canvas");
+
+    const scale=Math.min(
+      1,1200/Math.max(image.width,image.height)
+    );
+
+    canvas.width=Math.max(1,Math.round(image.width*scale));
+    canvas.height=Math.max(1,Math.round(image.height*scale));
+
+    canvas.getContext("2d").drawImage(
+      image,0,0,canvas.width,canvas.height
+    );
+
+    return canvas.toDataURL(
+      "image/jpeg",.8
+    ).split(",")[1];
+
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+async function generateFurniture(){
+  if(aiBusy)return;
+
+  const file=$("aiFurniturePhoto").files[0];
+
+  if(!file){
+    $("photoAIStatus").textContent="写真を選択してください";
+    return;
+  }
+
+  aiBusy=true;
+
+  $("photoAIStatus").textContent=
+    "写真を解析して3D家具を作成中…";
+
+  try {
+    const width=validNumber($("aiFW").value,1,1000);
+    const depth=validNumber($("aiFD").value,1,1000);
+    const height=validNumber($("aiFH").value,1,1000);
+
+    const photo=await compressPhoto(file);
+
+    const prompt=furniturePrompt+`
+
+家具名:${$("aiFurnitureName").value||"家具"}
+幅:${width}cm
+奥行:${depth}cm
+高さ:${height}cm
+
+補足:
+${$("aiFurnitureNote").value}
+
+添付写真を参考に家具を再現してください。
+指定された外形寸法を維持してください。
+`;
+
+    const result=await geminiRequest([
+      {text:prompt},
+      {
+        inlineData:{
+          mimeType:"image/jpeg",
+          data:photo
+        }
+      }
+    ],true);
+
+    const model=validateModel(extractJSON(result));
+
+    $("photoAIDialog").close();
+
+    $("furnitureCode").value=
+      JSON.stringify(model,null,2);
+
+    $("codeDialog").showModal();
+
+    await previewCode();
+
+    $("photoAIStatus").textContent="生成完了";
+
+  } catch(e) {
+    $("photoAIStatus").textContent="エラー："+e.message;
+  } finally {
+    aiBusy=false;
+  }
+}
+
+</script>
 </body>
 </html>
